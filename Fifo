@@ -1,0 +1,156 @@
+module FIFO_16_with_assertions (
+    input clk,
+    input rst,
+    input wr_en,
+    input rd_en,
+    input [15:0] buf_in,
+    output reg [15:0] buf_out,
+    output reg buf_empty,
+    output reg buf_full,
+    output reg [6:0] fifo_counter
+);
+
+// Your original FIFO code here...
+reg [5:0] rd_ptr, wr_ptr;
+reg [15:0] buf_mem[63:0];
+
+// Status flags
+always @(posedge clk or posedge rst) begin
+    if (rst) begin
+        buf_empty <= 1'b1;
+        buf_full <= 1'b0;
+    end else begin
+        buf_empty <= (fifo_counter == 0);
+        buf_full <= (fifo_counter == 64);
+    end
+end
+
+// Counter logic
+always @(posedge clk or posedge rst) begin
+    if (rst)
+        fifo_counter <= 0;
+    else if (wr_en && !buf_full && rd_en && !buf_empty)
+        fifo_counter <= fifo_counter;
+    else if (wr_en && !buf_full)
+        fifo_counter <= fifo_counter + 1;
+    else if (rd_en && !buf_empty)
+        fifo_counter <= fifo_counter - 1;
+end
+
+// Read data logic
+always @(posedge clk or posedge rst) begin
+    if (rst)
+        buf_out <= 0;
+    else if (rd_en && !buf_empty)
+        buf_out <= buf_mem[rd_ptr];
+end
+
+// Write data logic
+always @(posedge clk or posedge rst) begin
+    if (rst) begin
+        // Memory initialization if needed
+    end else if (wr_en && !buf_full) begin
+        buf_mem[wr_ptr] <= buf_in;
+    end
+end
+
+// Pointer logic
+always @(posedge clk or posedge rst) begin
+    if (rst) begin
+        wr_ptr <= 0;
+        rd_ptr <= 0;
+    end else begin
+        if (wr_en && !buf_full)
+            wr_ptr <= wr_ptr + 1;
+        if (rd_en && !buf_empty)
+            rd_ptr <= rd_ptr + 1;
+    end
+end
+
+// ===== SVA ASSERTIONS =====
+
+// 1. No write if FIFO is full
+fifo_full_no_write: assert property (@(posedge clk) disable iff(rst)
+    buf_full |-> !(wr_en && (fifo_counter == $past(fifo_counter) + 1)));
+
+// 2. No simultaneous read and write when conditions don't allow
+fifo_simultaneous_rw: assert property (@(posedge clk) disable iff(rst)
+    !(wr_en && buf_full && rd_en && buf_empty));
+
+// 3. No read if FIFO is empty  
+fifo_empty_no_read: assert property (@(posedge clk) disable iff(rst)
+    buf_empty |-> !(rd_en && (buf_out != $past(buf_out))));
+
+// 4. If number of entries equals depth (64), full must be high
+fifo_count_depth_full: assert property (@(posedge clk) disable iff(rst)
+    (fifo_counter == 64) |-> buf_full);
+
+// 5. If number of entries is less than depth, full must be low
+fifo_full_signal_low: assert property (@(posedge clk) disable iff(rst)
+    (fifo_counter < 64) |-> !buf_full);
+
+// 6. If number of entries is 0, empty must be high
+fifo_count0_empty: assert property (@(posedge clk) disable iff(rst)
+    (fifo_counter == 0) |-> buf_empty);
+
+// 7. If number of entries is greater than 0, empty must be low
+fifo_not_empty: assert property (@(posedge clk) disable iff(rst)
+    (fifo_counter > 0) |-> !buf_empty);
+
+// 8. When wr_en is high, data must be written at address pointed by wr_ptr
+write_data_check: assert property (@(posedge clk) disable iff(rst)
+    (wr_en && !buf_full) |-> ##1 (buf_mem[$past(wr_ptr)] == $past(buf_in)));
+
+// 9. When rd_en is high, rd_data must reflect the data present at rd_ptr
+read_data_check: assert property (@(posedge clk) disable iff(rst)
+    (rd_en && !buf_empty) |-> ##1 (buf_out == $past(buf_mem[$past(rd_ptr)])));
+
+// 10. If no wr_en, wr_ptr remains stable
+wr_ptr_stable: assert property (@(posedge clk) disable iff(rst)
+    !wr_en |-> (wr_ptr == $past(wr_ptr)));
+
+// 11. If no wr_en, data at wr_ptr remains stable
+data_at_wr_ptr_stable: assert property (@(posedge clk) disable iff(rst)
+    !wr_en |-> (buf_mem[wr_ptr] == $past(buf_mem[wr_ptr])));
+
+// 12. If no rd_en, rd_ptr remains stable
+rd_ptr_stable: assert property (@(posedge clk) disable iff(rst)
+    !rd_en |-> (rd_ptr == $past(rd_ptr)));
+
+// 13. Counter increment on write only
+counter_increment_write: assert property (@(posedge clk) disable iff(rst)
+    (wr_en && !buf_full && !(rd_en && !buf_empty)) |-> 
+    (fifo_counter == $past(fifo_counter) + 1));
+
+// 14. Counter decrement on read only  
+counter_decrement_read: assert property (@(posedge clk) disable iff(rst)
+    (rd_en && !buf_empty && !(wr_en && !buf_full)) |-> 
+    (fifo_counter == $past(fifo_counter) - 1));
+
+// 15. Counter stable on simultaneous valid read and write
+counter_stable_simultaneous: assert property (@(posedge clk) disable iff(rst)
+    (wr_en && !buf_full && rd_en && !buf_empty) |-> 
+    (fifo_counter == $past(fifo_counter)));
+
+// 16. Write pointer increment
+wr_ptr_increment: assert property (@(posedge clk) disable iff(rst)
+    (wr_en && !buf_full) |-> (wr_ptr == ($past(wr_ptr) + 1) % 64));
+
+// 17. Read pointer increment
+rd_ptr_increment: assert property (@(posedge clk) disable iff(rst)
+    (rd_en && !buf_empty) |-> (rd_ptr == ($past(rd_ptr) + 1) % 64));
+
+// 18. Reset conditions
+reset_conditions: assert property (@(posedge clk)
+    rst |-> (fifo_counter == 0 && buf_empty && !buf_full && 
+             wr_ptr == 0 && rd_ptr == 0));
+
+// 19. Counter bounds check
+counter_bounds: assert property (@(posedge clk) disable iff(rst)
+    fifo_counter <= 64);
+
+// 20. Pointer bounds check
+ptr_bounds: assert property (@(posedge clk) disable iff(rst)
+    (wr_ptr < 64) && (rd_ptr < 64));
+
+endmodule
